@@ -34,7 +34,22 @@ git clone -b terminal-prototype --single-branch https://github.com/KarthickRamAl
 | Prototype | Install once | Run |
 |---|---|---|
 | Web | `npm install` | `npm run dev`, then open http://localhost:5190 |
-| Terminal | `python -m venv .venv`, activate it, `pip install -r requirements.txt` | `python -m neurosetu new` |
+| Terminal | `python -m venv .venv`, activate it (`source .venv/Scripts/activate` on Git Bash), `pip install -r requirements.txt` | `python -m neurosetu new` |
+
+### Other ways to run the terminal prototype
+
+| What you want | Command |
+|---|---|
+| Screen one recorded person (main flow) | `python -m neurosetu screen --sample sub-020` |
+| Screen typed values, no recording | `python -m neurosetu screen --age 66 --mmse 21 --pslow 0.88` |
+| Screen several patients, one PDF | `python -m neurosetu batch --all-samples` |
+| Everything in one go, one PDF | `python -m neurosetu all` |
+| Statistical analysis only | `python -m neurosetu analysis` |
+| Watch the EEG stream | `python -m neurosetu stream --sample sub-020` |
+| List everyone screened | `python -m neurosetu patients` |
+| List the recorded people | `python -m neurosetu samples` |
+
+Add `--open` to open the results PDF when it is ready. The full workflow tables are in each branch's README.
 
 The two prototypes give the same probabilities for the same input (checked by a test that compares the Python engine with a dump from the TypeScript engine).
 
