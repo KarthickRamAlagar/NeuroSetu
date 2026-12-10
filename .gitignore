@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/raw/
+data/wave/
+e2e/shots/
+*.log
+.DS_Store

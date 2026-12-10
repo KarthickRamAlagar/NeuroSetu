@@ -1,0 +1,33 @@
+{
+  "name": "neuro-screening",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Offline EEG and probabilistic screening prototype (26DS632). Research prototype, not a diagnostic device.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5190",
+    "build": "tsc --noEmit && vite build && node scripts/gen-sw.mjs",
+    "preview": "vite preview --host 0.0.0.0 --port 5191",
+    "test": "vitest run",
+    "e2e": "node e2e/run.mjs",
+    "data": "python3 tools/build_epochs.py data/wave public/data",
+    "setup:data": "bash scripts/setup-data.sh"
+  },
+  "dependencies": {
+    "jspdf": "^4.2.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.160.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.160.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "fake-indexeddb": "^6.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.9"
+  }
+}

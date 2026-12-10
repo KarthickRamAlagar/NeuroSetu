@@ -1,0 +1,126 @@
+// Full browser walk of the seven screens, offline reload, downloads and a second visit. Run after `npm run build`.
+import { chromium } from "playwright";
+import { createServer } from "node:http";
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { extname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".f32": "application/octet-stream", ".webmanifest": "application/manifest+json" };
+const srv = createServer((req, res) => { let p = join("dist", decodeURIComponent(req.url.split("?")[0])); if (p.endsWith("/")) p = join(p, "index.html"); if (!existsSync(p)) { res.writeHead(404); res.end(); return; } res.writeHead(200, { "content-type": types[extname(p)] ?? "application/octet-stream" }); res.end(readFileSync(p)); }).listen(5199);
+const out = "e2e/shots"; mkdirSync(out, { recursive: true });
+let n = 0; const ok = (c, m) => { n++; if (!c) { console.error("FAIL:", m); process.exitCode = 1; } else console.log("ok  :", m); };
+const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] }); const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true }); const page = await ctx.newPage();
+const errors = []; page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); page.on("pageerror", (e) => errors.push(String(e)));
+const shot = (name) => page.screenshot({ path: `${out}/${name}.png`, fullPage: true });
+const T = (sel) => page.locator(sel).first().evaluate((e) => e.innerText ?? e.textContent);
+
+await page.goto("http://localhost:5199/");
+await page.waitForSelector("[data-testid=sw-chip]:has-text('Offline copy ready')", { timeout: 15000 });
+await page.waitForFunction(() => document.querySelector("[data-testid=syscheck]")?.textContent.includes("people in the reference table") && !document.querySelector("[data-testid=syscheck]").textContent.includes("…"));
+ok(true, "home loads local reference data and the offline copy is ready");
+await shot("1-home");
+await page.getByRole("radio", { name: /sub-029/ }).click(); await page.getByTestId("start").click();
+await page.waitForSelector("h1:text-is('Intake')");
+ok((await page.inputValue("#age")) === "53", "intake opened with the sample person's real age (sub-029 is 53)");
+// age 79 is inside 44-79 -> no age warning; then test a warning
+await page.fill("#age", "82"); ok((await T("[data-testid=guardrails]")).includes("outside 44"), "age 82 raises the out-of-range guardrail");
+await page.selectOption("#proto", "other_device"); ok((await T("[data-testid=guardrails]")).includes("0.42"), "other device raises the shift warning");
+await page.selectOption("#proto", "eyes_closed_10_20"); await page.fill("#age", "66");
+ok((await T("[data-testid=guardrails]")).includes("25%"), "age 66 uses the 65-74 prior (AD 25%)");
+await page.fill("#code", "E2E-0001"); await page.fill("#mmse", "21");
+ok(await page.getByTestId("intake-next").isDisabled(), "continue is blocked until consent is given");
+await page.getByLabel(/has been told that this is a research/).check();
+await page.getByRole("group", { name: "Forgets recent things" }).getByRole("button", { name: "Yes" }).click();
+await shot("2-intake");
+await page.getByTestId("intake-next").click(); await page.waitForSelector("h1:text-is('EEG and statistics')");
+// stream
+await page.getByTestId("step").click(); await page.getByTestId("step").click();
+ok((await T("[data-testid=eeg-stats]")).includes("2 / "), "Step epoch advances the stream one epoch at a time");
+for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "+30 s" }).click();
+const txt = await T("[data-testid=eeg-stats]"); ok(/26 \/ /.test(txt), "30-second jumps advance by six epochs");
+await page.getByTestId("mark-baseline").click(); ok((await T("main")).includes("Baseline marked"), "Visit 1 baseline can be marked");
+// real-time play at the fast speed
+await page.selectOption("#spd", "2"); await page.getByTestId("play").click(); await page.waitForTimeout(2600);
+const afterPlay = Number((await T("[data-testid=eeg-stats]")).match(/(\d+) \/ \d+/)[1]); ok(afterPlay > 26, `Play streams epochs by itself (now ${afterPlay})`);
+await page.getByTestId("play").click(); const paused = (await T("[data-testid=eeg-stats]")); await page.waitForTimeout(1200); ok(paused === (await T("[data-testid=eeg-stats]")), "Pause stops the stream");
+ok((await T("main")).includes("Welch") && (await T("main")).includes("One-way ANOVA") && (await T("main")).includes("chi-square"), "z, t, ANOVA and chi-square tables are shown");
+await shot("3-eeg");
+await page.getByTestId("eeg-next").click(); await page.waitForSelector("h1:text-is('Brain mapping')");
+ok(!(await T("body")).includes("Not a diagnosis.") && !(await T("body")).toLowerCase().includes("education"), "top notice and the word education are gone");
+ok((await page.locator("nav[aria-label], aside nav").count()) >= 1 && (await page.locator("ol.steps, header.top").count()) === 0, "only the vertical sidebar remains (no second top navbar)");
+await page.getByTestId("tab-3d").click(); await page.waitForSelector("[data-testid=b-healthy] canvas", { timeout: 20000 });
+await page.waitForTimeout(2500);
+ok((await T("[data-testid=region-table]")).includes("Occipital") && (await T("[data-testid=region-table]")).includes("Temporal"), "brain mapping lists the five regions with healthy and selected values");
+const cv = page.locator("[data-testid=b-right] canvas"), bb = await cv.boundingBox(); const before = await cv.screenshot();
+ok((await page.locator("[data-testid=brain3d] canvas").count()) === 3, "three real 3D brains: healthy, selected, difference");
+await shot("4a-brain-3d-left");
+await page.mouse.move(bb.x + 150, bb.y + 150); await page.mouse.down(); await page.mouse.move(bb.x + 260, bb.y + 170, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(400);
+ok(!before.equals(await cv.screenshot()), "3D brain turns when dragged"); await shot("4b-brain-3d-turned");
+await page.getByTestId("cmp").selectOption("AD"); await page.waitForTimeout(500); await shot("4c-brain-ad");
+await page.getByTestId("tab-2d").click(); await shot("4d-brain-2d");
+await page.getByTestId("brain-next").click(); await page.waitForSelector("h1:text-is('Probability workspace')");
+ok((await page.locator("[data-testid^=node-]:not([data-testid=node-pane])").count()) === 29, "workspace canvas draws 4 cause nodes and 25 finding nodes");
+ok((await T("[data-testid=node-EEG_slow]")).includes("soft"), "EEG_slow node is marked as soft evidence (live pSlow)"); await shot("5-workspace");
+const num = async () => parseFloat((await T("[data-testid=bar-Treatable-present]")).replace(/[^0-9.]/g, ""));
+const treat0 = await num();
+await page.getByTestId("state-lab_reversible-yes").click(); await page.waitForTimeout(250);
+const treat1 = await num(); ok(treat1 > treat0 + 10, `clicking Yes on a finding moves the Treatable belief (${treat0}% to ${treat1}%)`);
+ok((await T("[data-testid=nx-known]")).includes("entered"), "status bar counts entered findings");
+await page.getByTestId("state-lab_reversible-yes").click(); await page.waitForTimeout(250);
+ok((await num()) === treat0, "clicking Yes again returns the finding to Unknown and the belief to its start");
+await page.getByTestId("nx-view").selectOption("moral"); ok((await page.locator(".nx-marry").count()) === 6, "moral graph view marries the four causes (6 undirected links)"); await shot("5e-moral");
+await page.getByTestId("nx-view").selectOption("directed");
+await page.locator("[data-testid=node-EEG_slow] .nx-title").click(); ok((await T("[data-testid=node-pane]")).includes("EEG slowing"), "node panel shows the selected finding and its tables"); await shot("5b-node");
+await page.locator("[data-testid=node-AD] .nx-title").click(); ok((await T("[data-testid=node-pane]")).includes("before any finding"), "node panel shows the selected cause with its prior"); 
+await page.getByTestId("tab-independence").click();
+await page.getByRole("button", { name: "…given EEG_slow" }).click();
+const dt = await T("[data-testid=dsep-text]"); ok(dt.includes("Explaining away"), "d-separation checker shows explaining away"); ok((await T("[data-testid=dsep]")).includes("Agree"), "graph and numbers agree");
+await shot("5c-dsep");
+await page.getByTestId("tab-mrf").click(); await page.waitForSelector("text=Smoothing iterations"); await shot("5d-mrf");
+await page.getByTestId("tab-decision").click();
+const best1 = await T("[data-testid=best-action]"); ok(/Best action:/.test(best1), "decision panel shows a best action"); ok((await T("[data-testid=provisional]")).includes("not been reviewed"), "utilities are labelled provisional"); await shot("6-decision");
+ok((await T("[data-testid=evsi]")).includes("MMSE"), "EVSI table lists tests"); await shot("6b-voi");
+await page.getByTestId("tab-whatif").click();
+await page.getByLabel("what-if lab_reversible").selectOption("present");
+ok((await T("main")).includes("What-if is active"), "what-if toggles are flagged as active"); ok((await T("[data-testid=node-lab_reversible]")).includes("what-if"), "the changed node is tagged what-if on the canvas"); await shot("6c-whatif");
+await page.getByRole("button", { name: "Reset what-if" }).first().click();
+await page.goto("http://localhost:5199/#/d-separation"); await page.waitForSelector("[data-testid=dsep]"); ok(page.url().includes("/workspace?tab=independence"), "an old page address opens the workspace on the matching panel");
+await page.getByTestId("ws-next").click();
+await page.waitForSelector("h1:text-is('Result and export')");
+await page.waitForSelector("text=Saved on this device");
+ok((await T("main")).includes("Saved on this device"), "session saved locally on arrival at the report");
+await shot("6-report");
+const dl = async (id) => { const [d] = await Promise.all([page.waitForEvent("download"), page.getByTestId(id).click()]); const p = join(out, d.suggestedFilename()); await d.saveAs(p); return p; };
+const pdf = await dl("dl-pdf"), json = await dl("dl-json"), csv = await dl("dl-csv");
+const pdfText = execFileSync("pdftotext", ["-layout", pdf, "-"]).toString();
+ok(pdfText.includes("Assumptions and sensitivity") && pdfText.includes("provisional"), "PDF carries the provisional note and sensitivity notes");
+ok(pdfText.includes("Layer 3") && pdfText.includes("Not a medical diagnosis") && pdfText.includes("E2E-0001"), "PDF has the layers, notice and clinic code");
+ok(pdfText.includes("Result images") && pdfText.includes("Figure 1."), "PDF carries a Result images section with figures");
+await page.waitForSelector("[data-testid=img-posterior]"); const nImg = await page.locator("[data-testid^=img-]").count(); ok(nImg >= 8, `report shows all result images (${nImg})`); await shot("6b-images");
+const j = JSON.parse(readFileSync(json, "utf8")); ok(j.analysis.posterior.causes.AD.mean > 0.25 && j.session.sessionId, "JSON has posterior and session");
+ok(readFileSync(csv, "utf8").includes("posterior,AD,"), "CSV has posterior rows");
+// offline reload
+await ctx.setOffline(true); await page.reload(); await page.waitForSelector("h1:text-is('Result and export')", { timeout: 10000 });
+ok((await T("[data-testid=offline-chip]")).includes("Offline"), "app reloads with the network off and shows Offline");
+const pdf2 = await dl("dl-pdf"); ok(readFileSync(pdf2).length > 4000, "PDF still builds with the network off");
+await ctx.setOffline(false);
+// second visit: same code -> Visit 2 with the baseline loaded
+await page.evaluate(() => { window.confirm = () => true; }); page.on("dialog", (d) => d.accept());
+await page.getByRole("button", { name: "New patient" }).click(); await page.waitForSelector("text=Choose a sample recording");
+await page.getByRole("radio", { name: /sub-037/ }).click(); await page.getByTestId("start").click(); await page.waitForSelector("h1:text-is('Intake')");
+await page.fill("#code", "E2E-0001"); await page.getByLabel(/has been told that this is a research/).check(); await page.getByTestId("intake-next").click();
+await page.waitForSelector("h1:text-is('EEG and statistics')"); ok((await T("aside")).includes("Visit 2"), "same clinic code starts Visit 2");
+for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "+30 s" }).click();
+ok((await T("main")).includes("change since Visit 1") || (await T("main")).includes("Earlier Visit 1 baseline"), "Visit 2 shows change since the Visit 1 baseline"); await shot("7-visit2");
+// brain mapping: 2D compare with healthy / this / difference, 3D markers present
+await page.goto("http://localhost:5199/#/brain-mapping"); await page.getByTestId("tab-2d").click(); await page.waitForSelector("[data-testid=brain2d] svg");
+ok((await page.locator("[data-testid=brain2d] svg.brain2d").count()) === 3, "2D tab shows healthy, selected and difference brains");
+ok((await T("[data-testid=brain2d]")).includes("slowed") || (await T("[data-testid=brain2d]")).includes("normal"), "2D brains mark each region as slowed or normal"); await shot("7b-brain2d");
+await page.getByTestId("tab-3d").click(); await page.waitForTimeout(2500); await shot("7c-brain3d");
+// patients list on Home
+await page.goto("http://localhost:5199/#/"); await page.waitForSelector("[data-testid=patients]"); ok((await page.locator("[data-testid=patients] tbody tr").count()) >= 1, "Home lists saved patients");
+// mobile layout check
+await page.setViewportSize({ width: 390, height: 800 }); await page.goto("http://localhost:5199/#/"); await shot("8-mobile-home");
+const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2); ok(!overflow, "no sideways scrolling at phone width");
+ok(errors.length === 0, `no console errors${errors.length ? ": " + errors.slice(0, 3).join(" | ") : ""}`);
+await browser.close(); srv.close(); console.log(`${n} checks`); writeFileSync(join(out, "done.txt"), String(n));
